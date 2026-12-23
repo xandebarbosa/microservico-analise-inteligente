@@ -23,186 +23,204 @@ public class AnaliseComboioService {
     /**
      * MÉTODO 1: ANÁLISE DE COMBOIO TRADICIONAL (Automática por data)
      */
+    /**
+     * MÉTODO 1: ANÁLISE DE COMBOIO TRADICIONAL
+     */
     public List<VeiculoSuspeitoDTO> analisarComboio(String placaAlvo, LocalDate data, int tempoMinutos) {
 
         log.info("Iniciando a análise de comboio para a placa {} na data {}", placaAlvo, data);
 
-        // 1. Busca os passos do alvo
         RadarPageDTO passagensAlvo = bffClient.buscarPassagensAlvo(placaAlvo, 1000);
 
         if (passagensAlvo == null || passagensAlvo.getContent() == null || passagensAlvo.getContent().isEmpty()) {
-            log.warn("Nenhuma passagem encontrada para a placa alvo: {}", placaAlvo);
             return Collections.emptyList();
         }
 
-        //Filtra apenas as passagens do dia especificado
-        List<RadarDTO> passagensDoDia = passagensAlvo.getContent()
-                .stream()
+        List<RadarDTO> passagensDoDia = passagensAlvo.getContent().stream()
                 .filter(p -> p.getData().equals(data))
                 .collect(Collectors.toList());
 
         if (passagensDoDia.isEmpty()) {
-            log.warn("Nenhuma passagem encontrada para a placa {} na data {}", placaAlvo, data);
             return Collections.emptyList();
         }
 
-        log.info("Placa alvo {} encontrada em {} locais na data {}", placaAlvo, passagensDoDia.size(), data);
-
         Map<String, VeiculoSuspeitoDTO> suspeitoDTOMap = new HashMap<>();
 
-        // 2. Para cada local que o alvo passou, procuramos companhias
         for (RadarDTO alvo : passagensDoDia) {
-
-            log.debug("Analisando local: {} KM {} às {}", alvo.getRodovia(), alvo.getKm(), alvo.getHora());
-
-            // Janela de tempo configuravel (ex: alvo passou 10:00. Busca de 09:59:40 até 10:00:20)
             LocalTime horaInicio = alvo.getHora().minusMinutes(tempoMinutos);
-            LocalTime horaFim =  alvo.getHora().plusMinutes(tempoMinutos);
+            LocalTime horaFim = alvo.getHora().plusMinutes(tempoMinutos);
+
+            // 🔹 ADICIONE ESTE BLOCO DE LOGS
+            log.info("========================================");
+            log.info("🔍 [SERVIÇO -> BFF] Solicitando passagens para cruzamento de dados:");
+            log.info("   📍 Data: '{}'", alvo.getData());
+            log.info("   📍 Concessionaria: '{}'", alvo.getConcessionaria());
+            log.info("   📍 Rodovia: '{}'", alvo.getRodovia());
+            log.info("   📍 Praça:   '{}'", alvo.getPraca());
+            log.info("   📍 KM:      '{}'", alvo.getKm());
+            log.info("   📍 Sentido: '{}'", alvo.getSentido());
+            log.info("   ⏰ Janela:  {} até {}", horaInicio, horaFim);
+            log.info("========================================");
 
             RadarPageDTO passagensNoLocal = null;
-
             try {
                 passagensNoLocal = bffClient.buscarPassagensPorLocalETempo(
-                        data, alvo.getRodovia(), alvo.getPraca() ,alvo.getKm(), alvo.getSentido(), horaInicio, horaFim, 5000
+                        alvo.getConcessionaria(), alvo.getData() ,alvo.getRodovia(), alvo.getPraca(), alvo.getKm(), alvo.getSentido(), horaInicio, horaFim, 5000
                 );
             } catch (Exception e) {
                 log.warn("Erro ao buscar passagens no local {} - continuando", alvo.getRodovia(), e);
                 continue;
             }
 
-            if (passagensNoLocal == null || passagensNoLocal.getContent() == null) {
-                log.debug("Nenhuma passagem encontrada neste local");
-                continue;
-            };
+            if (passagensNoLocal == null || passagensNoLocal.getContent() == null) continue;
 
-            log.debug("Encontradas {} passagens no local", passagensNoLocal.getContent().size());
-
-            // 3. Processa e agrupa os suspeitos
             for (RadarDTO suspeito : passagensNoLocal.getContent()) {
+                if (suspeito.getPlaca() != null && suspeito.getPlaca().trim().equalsIgnoreCase(placaAlvo.trim())) {
+                    continue;
+                }
 
-                //Ignora a própria placa alvo
-                if (suspeito.getPlaca() != null && suspeito.getPlaca().trim().toUpperCase().equals(placaAlvo.trim().toUpperCase())) {
+                // 🛡️ BLINDAGEM CONTRA NULOS: Evita que radares sem hora definida rebentem o cálculo de ChronoUnit
+                if (alvo.getHora() == null || suspeito.getHora() == null) {
+                    log.debug("Registo ignorado por falta de hora definida na placa: {}", suspeito.getPlaca());
                     continue;
                 }
 
                 long diferencaSeg = Math.abs(ChronoUnit.SECONDS.between(alvo.getHora(), suspeito.getHora()));
+                EncontroDTO encontroDTO = mapearEncontro(alvo, suspeito, diferencaSeg);
 
-                EncontroDTO encontroDTO = new EncontroDTO();
-                encontroDTO.setConcessionaria(suspeito.getConcessionaria());
-                encontroDTO.setRodovia(suspeito.getRodovia());;
-                encontroDTO.setPraca(suspeito.getPraca());
-                encontroDTO.setKm(suspeito.getKm());
-                encontroDTO.setSentido(suspeito.getSentido());
-                encontroDTO.setData(suspeito.getData());
-                encontroDTO.setHoraAlvo(alvo.getHora().toString());
-                encontroDTO.setHoraSuspeito(suspeito.getHora().toString());
-                encontroDTO.setDiferencaSegundos(diferencaSeg);
-
-                // Trata a placa: remove espaços e força MAIÚSCULA
-                String placaTratada = suspeito.getPlaca() != null ?
-                        suspeito.getPlaca().trim().toUpperCase() : "DESCONHECIDO";
-
-                VeiculoSuspeitoDTO suspeitoDTO = suspeitoDTOMap.computeIfAbsent(
-                        placaTratada, k -> {
-                            VeiculoSuspeitoDTO dto = new VeiculoSuspeitoDTO();
-                            dto.setPlaca(placaTratada);
-                            return dto;
-                        }
-                );
+                String placaTratada = suspeito.getPlaca() != null ? suspeito.getPlaca().trim().toUpperCase() : "DESCONHECIDO";
+                VeiculoSuspeitoDTO suspeitoDTO = suspeitoDTOMap.computeIfAbsent(placaTratada, k -> {
+                    VeiculoSuspeitoDTO dto = new VeiculoSuspeitoDTO();
+                    dto.setPlaca(placaTratada);
+                    return dto;
+                });
                 suspeitoDTO.adicionarEncontro(encontroDTO);
             }
         }
 
-        // 4. Retorna ordenado (quem andou junto mais vezes, aparece no topo)
-        List<VeiculoSuspeitoDTO> resultado =  suspeitoDTOMap.values().stream()
-                .filter(s -> s.getQuantidadeEncontros() >= 2) // Filtro: Tem que ter encontrado mais de 1 vez para ser suspeito
+        // 🔹 AQUI ESTÁ A CORREÇÃO PRINCIPAL: FILTRAR POR LOCAIS DISTINTOS
+        List<VeiculoSuspeitoDTO> resultado = suspeitoDTOMap.values().stream()
+                .filter(this::isComboioVerdadeiro) // Chama o novo método validador
                 .sorted(Comparator.comparingInt(VeiculoSuspeitoDTO::getQuantidadeEncontros).reversed().thenComparing(VeiculoSuspeitoDTO::getPlaca))
                 .collect(Collectors.toList());
 
-        log.info("Análise concluída: {} placas diferentes encontradas", resultado.size());
+        log.info("Análise concluída: {} placas diferentes encontradas no comboio", resultado.size());
         return resultado;
     }
 
     /**
-     * MÉTODO 2: ANÁLISE DE COMBOIO SELETIVA (Avançada, baseada nas passagens selecionadas na tela)
+     * MÉTODO 2: ANÁLISE DE COMBOIO SELETIVA (Avançada)
      */
     public List<VeiculoSuspeitoDTO> analisarComboioAvancado(ComboioAvancadoRequestDTO request) {
-        log.info("Iniciando análise avançada para a placa {} com {} passagens selecionadas", request.getPlacaAlvo(), request.getPassagens().size());
+        log.info("Iniciando análise avançada para a placa {} com {} passagens", request.getPlacaAlvo(), request.getPassagens().size());
 
         if (request.getPassagens() == null || request.getPassagens().isEmpty()) {
-            log.warn("Nenhuma passagem fornecida para análise avançada");
             return Collections.emptyList();
         }
 
         Map<String, VeiculoSuspeitoDTO> suspeitoDTOMap = new HashMap<>();
 
-        // Itera EXATAMENTE sobre as passagens que o usuário selecionou na tela
         for (RadarDTO alvo : request.getPassagens()) {
-            log.debug("Processando passagem selecionada: {} às {}", alvo.getRodovia(), alvo.getHora());
+
+            // 💡 BLINDAGEM DE SEGURANÇA CONTRA NULL POINTER EXCEPTION
+            if (alvo.getHora() == null || alvo.getData() == null) {
+                log.warn("⚠️ Ignorando passagem da placa {} pois os dados de Data/Hora vieram nulos!", alvo.getPlaca());
+                continue;
+            }
 
             LocalTime horaInicio = alvo.getHora().minusMinutes(request.getTempoMinutos());
             LocalTime horaFim = alvo.getHora().plusMinutes(request.getTempoMinutos());
 
             RadarPageDTO passagensNoLocal = null;
-
             try {
-                // Tenta buscar as passagens neste local
                 passagensNoLocal = bffClient.buscarPassagensPorLocalETempo(
-                        alvo.getData(), alvo.getRodovia(), alvo.getPraca(), alvo.getKm(), alvo.getSentido(), horaInicio, horaFim, 5000
+                        alvo.getConcessionaria(),alvo.getData(), alvo.getRodovia(), alvo.getPraca(), alvo.getKm(), alvo.getSentido(), horaInicio, horaFim, 5000
                 );
             } catch (Exception e) {
-                // 🔹 O SEGREDO ESTÁ AQUI!
-                // Se o BFF der Timeout ou Erro 500 nesta praça específica, a IA não quebra mais.
-                // Ela apenas avisa no console, ignora esse ponto e continua cruzando os dados das outras praças.
-                log.warn("⚠️ Falha ou Timeout no BFF ao buscar o local {} ({}). Ignorando e continuando...", alvo.getRodovia(), alvo.getPraca(), e);
+                log.warn("⚠️ Falha ou Timeout no BFF ao buscar o local {}. Ignorando e continuando...", alvo.getRodovia(), e);
                 continue;
             }
 
-            if (passagensNoLocal == null || passagensNoLocal.getContent() == null) {
-                log.debug("Nenhuma passagem neste local específico");
-                continue;
-            };
-
-            log.debug("Encontradas {} passagens nesta localidade", passagensNoLocal.getContent().size());
+            if (passagensNoLocal == null || passagensNoLocal.getContent() == null) continue;
 
             for (RadarDTO suspeito : passagensNoLocal.getContent()) {
                 if (suspeito.getPlaca() == null || suspeito.getPlaca().trim().equalsIgnoreCase(request.getPlacaAlvo().trim())) continue;
 
+                // 🛡️ BLINDAGEM CONTRA NULOS: Evita que radares sem hora definida rebentem o cálculo de ChronoUnit
+                if (alvo.getHora() == null || suspeito.getHora() == null) {
+                    log.debug("Registo ignorado por falta de hora definida na placa: {}", suspeito.getPlaca());
+                    continue;
+                }
+
                 long diferencaSeg = Math.abs(ChronoUnit.SECONDS.between(alvo.getHora(), suspeito.getHora()));
+                EncontroDTO encontroDTO = mapearEncontro(alvo, suspeito, diferencaSeg);
 
-                EncontroDTO encontroDTO = new EncontroDTO();
-                encontroDTO.setConcessionaria(suspeito.getConcessionaria());
-                encontroDTO.setRodovia(suspeito.getRodovia());
-                encontroDTO.setPraca(suspeito.getPraca());
-                encontroDTO.setKm(suspeito.getKm());
-                encontroDTO.setSentido(suspeito.getSentido());
-                encontroDTO.setData(alvo.getData()); // Necessário para o Excel
-                encontroDTO.setHoraAlvo(alvo.getHora().toString());
-                encontroDTO.setHoraSuspeito(suspeito.getHora().toString());
-                encontroDTO.setDiferencaSegundos(diferencaSeg);
-
-                // Limpamos os espaços em branco e forçamos MAIÚSCULO para garantir que o Java cruze os dados corretamente
                 String placaTratada = suspeito.getPlaca().trim().toUpperCase();
-
-                VeiculoSuspeitoDTO suspeitoDTO = suspeitoDTOMap.computeIfAbsent(
-                        placaTratada, k -> {
-                            VeiculoSuspeitoDTO dto = new VeiculoSuspeitoDTO();
-                            dto.setPlaca(placaTratada);
-                            return dto;
-                        }
-                );
+                VeiculoSuspeitoDTO suspeitoDTO = suspeitoDTOMap.computeIfAbsent(placaTratada, k -> {
+                    VeiculoSuspeitoDTO dto = new VeiculoSuspeitoDTO();
+                    dto.setPlaca(placaTratada);
+                    return dto;
+                });
                 suspeitoDTO.adicionarEncontro(encontroDTO);
             }
         }
 
-        // Para busca seletiva, consideramos suspeito qualquer um que tenha sido visto nos pontos selecionados (> 0)
-        //Retorna todas as placas encontradas
+        // 🔹 AQUI ESTÁ A CORREÇÃO PRINCIPAL: FILTRAR POR LOCAIS DISTINTOS
         List<VeiculoSuspeitoDTO> resultado = suspeitoDTOMap.values().stream()
-                .filter(s -> s.getQuantidadeEncontros() >= 2)
+                .filter(this::isComboioVerdadeiro) // Chama o novo método validador
                 .sorted(Comparator.comparingInt(VeiculoSuspeitoDTO::getQuantidadeEncontros).reversed().thenComparing(VeiculoSuspeitoDTO::getPlaca))
                 .collect(Collectors.toList());
 
-        log.info("Análise avançada concluída: {} placas diferentes encontradas", resultado.size());
         return resultado;
+    }
+
+    /**
+     * Verifica se o suspeito realmente acompanhou o alvo viajando entre pontos diferentes
+     * e não apenas dando voltas no mesmo radar.
+     */
+    private boolean isComboioVerdadeiro(VeiculoSuspeitoDTO suspeito) {
+        long locaisDistintos = suspeito.getEncontros().stream()
+                .map(e -> {
+                    String concessionaria = e.getConcessionaria() != null ? e.getConcessionaria().trim() : "";
+                    String rodovia = e.getRodovia() != null ? e.getRodovia().trim() : "";
+                    String sentido = e.getSentido() != null ? e.getSentido().trim() : "";
+                    String km = e.getKm() != null ? e.getKm().trim() : "";
+
+                    // Remove todos os números da string da praça usando Regex. ("Palmita 05" -> "Palmita")
+                    String pracaBase = e.getPraca() != null ? e.getPraca().replaceAll("\\d+", "").trim() : "";
+
+                    // 💡 O SEGREDO AQUI:
+                    // Se a praça for "N/I" (Rondon/MonitoraSP) ou vazia, somos OBRIGADOS a usar o KM para diferenciar os locais.
+                    // Sem isso, o KM590 e o KM655 gerariam a mesma chave e a IA descartaria o suspeito.
+                    if (pracaBase.isEmpty() || pracaBase.equalsIgnoreCase("N/I") || pracaBase.equalsIgnoreCase("N/A")) {
+                        return String.format("%s-%s-%s-%s", concessionaria, rodovia, km, sentido).toUpperCase();
+                    }
+
+                    // Caso a concessionária tenha Praça definida (Ex: CART), usamos a sua lógica original
+                    // que é perfeita para evitar que KMs ligeiramente diferentes na mesma praça contem dobrado.
+                    return String.format("%s-%s-%s-%s", concessionaria, rodovia, pracaBase, sentido).toUpperCase();
+                })
+                .distinct()
+                .count();
+
+        // Exigimos que tenha sido visto junto em pelo menos 2 localidades/radares distintos
+        return locaisDistintos >= 2;
+    }
+
+    /**
+     * Função utilitária para manter o código DRY (Don't Repeat Yourself) ao preencher o DTO
+     */
+    private EncontroDTO mapearEncontro(RadarDTO alvo, RadarDTO suspeito, long diferencaSegundos) {
+        EncontroDTO dto = new EncontroDTO();
+        dto.setConcessionaria(suspeito.getConcessionaria());
+        dto.setRodovia(suspeito.getRodovia());
+        dto.setPraca(suspeito.getPraca());
+        dto.setKm(suspeito.getKm());
+        dto.setSentido(suspeito.getSentido());
+        dto.setData(alvo.getData());
+        dto.setHoraAlvo(alvo.getHora().toString());
+        dto.setHoraSuspeito(suspeito.getHora().toString());
+        dto.setDiferencaSegundos(diferencaSegundos);
+        return dto;
     }
 }

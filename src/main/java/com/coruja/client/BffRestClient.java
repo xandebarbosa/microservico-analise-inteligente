@@ -25,6 +25,7 @@ public interface BffRestClient {
     @GET
     @Path("/radares/busca-local")
     RadarPageDTO buscarPassagensPorLocalETempo(
+            @QueryParam("concessionaria") String concessionaria,
             @QueryParam("data")LocalDate data,
             @QueryParam("rodovia") String rodovia,
             @QueryParam("praca") String praca,

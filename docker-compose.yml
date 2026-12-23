@@ -26,6 +26,18 @@ services:
       # Aponta o RestClient (que vai buscar os dados) para o BFF interno
       - QUARKUS_REST_CLIENT_BFF_API_URL=http://microservico-radares-bff:8081
 
+      # OpenTelemetry Zero-Code Instrumentation
+      - JAVA_TOOL_OPTIONS=-javaagent:/opt/otel/opentelemetry-javaagent.jar
+      - OTEL_SERVICE_NAME=quarkus-analise-inteligente
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+      - OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+      - OTEL_TRACES_EXPORTER=otlp
+      - OTEL_METRICS_EXPORTER=otlp
+      - OTEL_LOGS_EXPORTER=none
+      - OTEL_METRIC_EXPORT_INTERVAL=15000
+      - OTEL_RESOURCE_ATTRIBUTES=deployment.environment=prod
+    volumes:
+      - ../microservico-efk-stack-rabbitmq/observability/agent/opentelemetry-javaagent.jar:/opt/otel/opentelemetry-javaagent.jar:ro
     networks:
       - radares-net
     restart: unless-stopped
